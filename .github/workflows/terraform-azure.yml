@@ -266,15 +266,16 @@ jobs:
       - name: Download Saved Plan and Lock File
         run: |
           mkdir -p "$RUNNER_TEMP/tfplan-download"
+          mkdir -p "$TF_WORKING_DIR"
 
           oras pull "$PLAN_REF" \
             --output "$RUNNER_TEMP/tfplan-download"
 
-          test -s "$RUNNER_TEMP/tfplan-download/tfplan"
-          test -s "$RUNNER_TEMP/tfplan-download/.terraform.lock.hcl"
+          test -s "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/tfplan"
+          test -s "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/.terraform.lock.hcl"
 
-          cp "$RUNNER_TEMP/tfplan-download/tfplan" "$TF_WORKING_DIR/tfplan"
-          cp "$RUNNER_TEMP/tfplan-download/.terraform.lock.hcl" "$TF_WORKING_DIR/.terraform.lock.hcl"
+          cp "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/tfplan" "$TF_WORKING_DIR/tfplan"
+          cp "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/.terraform.lock.hcl" "$TF_WORKING_DIR/.terraform.lock.hcl"
 
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
