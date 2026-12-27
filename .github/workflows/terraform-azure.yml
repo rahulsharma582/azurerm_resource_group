@@ -218,7 +218,7 @@ jobs:
       - name: Download exact saved plan from GHCR
         run: |
           mkdir -p "$RUNNER_TEMP/downloaded-plan"
-          oras pull "${{ needs.terraform-plan.outputs.plan_ref }}" --output "$RUNNER_TEMP/downloaded-plan"
+          oras pull "${{ needs['terraform-plan'].outputs.plan_ref }}" --output "$RUNNER_TEMP/downloaded-plan"
           test -s "$RUNNER_TEMP/downloaded-plan/tfplan"
           cp "$RUNNER_TEMP/downloaded-plan/tfplan" "${{ env.TF_WORKING_DIR }}/tfplan"
 
