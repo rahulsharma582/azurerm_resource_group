@@ -59,7 +59,7 @@ env:
 jobs:
 
   # =================================
-  # STAGE 1 - SELECTIVE SECURITY SCAN
+  # STAGE 1 - SECURITY SCAN
   # =================================
   security-scan:
     name: Selective Security Scan
@@ -96,7 +96,7 @@ jobs:
           directory: .
           framework: terraform
 
-      - name: Run Trivy misconfiguration scan
+      - name: Run Trivy
         if: ${{ inputs.scan_stage == 'trivy' }}
         uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
         with:
@@ -115,9 +115,8 @@ jobs:
           if [ -z "$SONAR_TOKEN" ]; then
             echo "::error::SONAR_TOKEN is empty or unavailable"
             exit 1
-          else
-            echo "SONAR_TOKEN is available"
           fi
+          echo "SONAR_TOKEN is available"
 
       - name: SonarQube Cloud Scan and Quality Gate
         if: ${{ inputs.scan_stage == 'sonarqube' }}
@@ -134,7 +133,7 @@ jobs:
             -Dsonar.qualitygate.timeout=300
 
   # =================================
-  # STAGE 2 - TERRAFORM PLAN + GHCR
+  # STAGE 2 - TERRAFORM PLAN
   # =================================
   terraform-plan:
     name: Terraform Plan and GHCR Publish
@@ -157,6 +156,27 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      # Verify Azure identity
+      - name: Verify Azure Identity
+        run: |
+          az account show \
+            --query "{name:name, subscription:id, tenant:tenantId}" \
+            --output table
+
+      # Verify Blob Data access before Terraform Init
+      - name: Verify Terraform State Storage Access
+        run: |
+          echo "Checking Terraform state container access..."
+
+          az storage container show \
+            --account-name sttfstateazurerm2026 \
+            --name tfstate \
+            --auth-mode login \
+            --only-show-errors \
+            --output table
+
+          echo "Storage container access verified."
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@396194a55ce701327281436840322fd72358e09b
         with:
@@ -173,6 +193,7 @@ jobs:
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform validate
 
+      # Generate variables from workflow inputs
       - name: Create Terraform Variables
         working-directory: ${{ env.TF_WORKING_DIR }}
         env:
@@ -185,10 +206,13 @@ jobs:
             '{rg: {($environment): {name: ($environment + "-rg"), location: $location}}}' \
             > terraform.auto.tfvars.json
 
+          cat terraform.auto.tfvars.json
+
       - name: Terraform Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform plan -input=false -lock-timeout=5m -out=tfplan
 
+      # GHCR authentication
       - name: Login to GHCR
         uses: docker/login-action@be95718e9f639f05753fc571b0211d34cd48e08b
         with:
@@ -199,6 +223,7 @@ jobs:
       - name: Setup ORAS
         uses: oras-project/setup-oras@327822330491a66d53077fa85c91b0ba66029348
 
+      # Publish exact binary plan and lock file
       - name: Publish Saved Plan and Lock File to GHCR
         run: |
           test -s "$TF_WORKING_DIR/tfplan"
@@ -208,10 +233,10 @@ jobs:
             "$TF_WORKING_DIR/tfplan:application/vnd.hashicorp.terraform.plan.v1" \
             "$TF_WORKING_DIR/.terraform.lock.hcl:application/vnd.hashicorp.terraform.lockfile"
 
-          echo "Published saved plan and provider lock file: $PLAN_REF"
+          echo "Published Terraform plan: $PLAN_REF"
 
   # =================================
-  # STAGE 3 - DOWNLOAD EXACT PLAN + APPLY
+  # STAGE 3 - DOWNLOAD AND APPLY
   # =================================
   terraform-apply:
     name: Download Exact Plan and Apply
@@ -238,7 +263,7 @@ jobs:
       - name: Setup ORAS
         uses: oras-project/setup-oras@327822330491a66d53077fa85c91b0ba66029348
 
-      - name: Download Saved Plan and Lock File from GHCR
+      - name: Download Saved Plan and Lock File
         run: |
           mkdir -p "$RUNNER_TEMP/tfplan-download"
 
@@ -263,11 +288,11 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Terraform Init with the same provider lock file
+      - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform init -input=false -lockfile=readonly
 
-      - name: Apply the downloaded saved plan only
+      - name: Apply Exact Saved Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform apply -input=false -auto-approve tfplan
 
@@ -280,5 +305,5 @@ jobs:
             echo "- Environment: ${{ inputs.environment }}"
             echo "- Azure Region: ${{ inputs.location }}"
             echo "- GHCR Plan: $PLAN_REF"
-            echo "- Applied the exact saved plan downloaded from GHCR."
+            echo "- Applied exact saved plan downloaded from GHCR."
           } >> "$GITHUB_STEP_SUMMARY"
