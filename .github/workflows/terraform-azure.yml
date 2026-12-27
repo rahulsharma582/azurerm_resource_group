@@ -283,4 +283,3 @@ jobs:
             echo "- GHCR Plan: $PLAN_REF"
             echo "- Applied the exact saved plan downloaded from GHCR."
           } >> "$GITHUB_STEP_SUMMARY"
-```
