@@ -13,7 +13,6 @@ on:
           - dev
           - qa
           - prod
-
       location:
         description: Select Azure Region
         required: true
@@ -22,7 +21,6 @@ on:
           - centralindia
           - eastus
           - westus2
-
       action:
         description: Terraform Action
         required: true
@@ -30,7 +28,6 @@ on:
         options:
           - plan
           - apply
-
       scan_stage:
         description: Select Security Scan
         required: true
@@ -38,9 +35,7 @@ on:
         options:
           - none
           - tflint
-          - tfsec
           - checkov
-          - trivy
           - sonarqube
 
 permissions:
@@ -49,74 +44,53 @@ permissions:
 env:
   TF_VERSION: "1.11.4"
   TF_WORKING_DIR: parent_module
-  PLAN_REF: ghcr.io/${{ github.repository }}/tfplan:${{ github.run_id }}-${{ github.run_attempt }}
-
+  PLAN_ARTIFACT: terraform-plan-${{ github.run_id }}-${{ github.run_attempt }}
   ARM_USE_OIDC: "true"
   ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
 jobs:
-
-  # =================================
-  # STAGE 1 - SECURITY SCAN
-  # =================================
   security-scan:
     name: Selective Security Scan
-    runs-on: ubuntu-24.04
-
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: read
-
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - name: Setup TFLint
-        if: ${{ inputs.scan_stage == 'tflint' }}
-        uses: terraform-linters/setup-tflint@07581080321edd6bd75e9301640a97688982655a
-
       - name: Run TFLint
         if: ${{ inputs.scan_stage == 'tflint' }}
         working-directory: parent_module
+        shell: pwsh
         run: |
           tflint --init
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           tflint
-
-      - name: Run tfsec
-        if: ${{ inputs.scan_stage == 'tfsec' }}
-        uses: aquasecurity/tfsec-action@b466648d6e39e7c75324f25d83891162a721f2d6
-        with:
-          working_directory: parent_module
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Checkov
         if: ${{ inputs.scan_stage == 'checkov' }}
-        uses: bridgecrewio/checkov-action@094c149ca280ac4d3a19155f44f6bcd46ee14724
-        with:
-          directory: .
-          framework: terraform
-
-      - name: Run Trivy
-        if: ${{ inputs.scan_stage == 'trivy' }}
-        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: misconfig
-          exit-code: "1"
-          format: table
-          severity: HIGH,CRITICAL
+        shell: pwsh
+        run: |
+          $checkov = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\Scripts\checkov'
+          if (-not (Test-Path $checkov)) {
+            throw "Checkov executable was not found at $checkov. Install Checkov for the runner user."
+          }
+          python $checkov -d .\parent_module --framework terraform
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Sonar Token
         if: ${{ inputs.scan_stage == 'sonarqube' }}
+        shell: pwsh
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
-          if [ -z "$SONAR_TOKEN" ]; then
-            echo "::error::SONAR_TOKEN is empty or unavailable"
-            exit 1
-          fi
-          echo "SONAR_TOKEN is available"
+          if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) {
+            throw "SONAR_TOKEN is empty or unavailable"
+          }
+          Write-Host "SONAR_TOKEN is available"
 
       - name: SonarQube Cloud Scan and Quality Gate
         if: ${{ inputs.scan_stage == 'sonarqube' }}
@@ -132,19 +106,13 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
-  # =================================
-  # STAGE 2 - TERRAFORM PLAN
-  # =================================
   terraform-plan:
-    name: Terraform Plan and GHCR Publish
-    runs-on: ubuntu-latest
+    name: Terraform Plan and Publish Artifact
+    runs-on: [self-hosted, Windows, X64]
     needs: security-scan
-
     permissions:
       contents: read
       id-token: write
-      packages: write
-
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
@@ -156,26 +124,17 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      # Verify Azure identity
       - name: Verify Azure Identity
+        shell: pwsh
         run: |
-          az account show \
-            --query "{name:name, subscription:id, tenant:tenantId}" \
-            --output table
+          az account show --query "{name:name, subscription:id, tenant:tenantId}" --output table
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Verify Blob Data access before Terraform Init
       - name: Verify Terraform State Storage Access
+        shell: pwsh
         run: |
-          echo "Checking Terraform state container access..."
-
-          az storage container show \
-            --account-name sttfstateazurerm2026 \
-            --name tfstate \
-            --auth-mode login \
-            --only-show-errors \
-            --output table
-
-          echo "Storage container access verified."
+          az storage container show --account-name sttfstateazurerm2026 --name tfstate --auth-mode login --only-show-errors --output table
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@396194a55ce701327281436840322fd72358e09b
@@ -184,98 +143,83 @@ jobs:
 
       - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform init -input=false
+        shell: pwsh
+        run: |
+          terraform init -input=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Format Check
-        run: terraform fmt -check -recursive
+        shell: pwsh
+        run: |
+          terraform fmt -check -recursive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Validate
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform validate
+        shell: pwsh
+        run: |
+          terraform validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Generate variables from workflow inputs
+      # Temporary: this still generates one RG until the ignored terraform.tfvars
+      # file is safely made available to the runner.
       - name: Create Terraform Variables
         working-directory: ${{ env.TF_WORKING_DIR }}
+        shell: pwsh
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           TARGET_LOCATION: ${{ inputs.location }}
         run: |
-          jq -n \
-            --arg environment "$TARGET_ENVIRONMENT" \
-            --arg location "$TARGET_LOCATION" \
-            '{rg: {($environment): {name: ($environment + "-rg"), location: $location}}}' \
-            > terraform.auto.tfvars.json
-
-          cat terraform.auto.tfvars.json
+          $variables = @{
+            rg = @{
+              $env:TARGET_ENVIRONMENT = @{
+                name = "$($env:TARGET_ENVIRONMENT)-rg"
+                location = $env:TARGET_LOCATION
+              }
+            }
+          }
+          $variables | ConvertTo-Json -Depth 10 | Set-Content -Path terraform.auto.tfvars.json -Encoding utf8
 
       - name: Terraform Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform plan -input=false -lock-timeout=5m -out=tfplan
-
-      # GHCR authentication
-      - name: Login to GHCR
-        uses: docker/login-action@be95718e9f639f05753fc571b0211d34cd48e08b
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup ORAS
-        uses: oras-project/setup-oras@327822330491a66d53077fa85c91b0ba66029348
-
-      # Publish exact binary plan and lock file
-      - name: Publish Saved Plan and Lock File to GHCR
+        shell: pwsh
         run: |
-          test -s "$TF_WORKING_DIR/tfplan"
-          test -s "$TF_WORKING_DIR/.terraform.lock.hcl"
+          terraform plan -input=false -lock-timeout=5m -out=tfplan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          oras push "$PLAN_REF" \
-            "$TF_WORKING_DIR/tfplan:application/vnd.hashicorp.terraform.plan.v1" \
-            "$TF_WORKING_DIR/.terraform.lock.hcl:application/vnd.hashicorp.terraform.lockfile"
+      - name: Upload Exact Saved Plan and Lock File
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PLAN_ARTIFACT }}
+          path: |
+            parent_module/tfplan
+            parent_module/.terraform.lock.hcl
+          if-no-files-found: error
+          retention-days: 1
 
-          echo "Published Terraform plan: $PLAN_REF"
-
-  # =================================
-  # STAGE 3 - DOWNLOAD AND APPLY
-  # =================================
   terraform-apply:
     name: Download Exact Plan and Apply
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
     needs: terraform-plan
     if: ${{ inputs.action == 'apply' }}
-
     permissions:
       contents: read
       id-token: write
-      packages: read
-
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - name: Login to GHCR
-        uses: docker/login-action@be95718e9f639f05753fc571b0211d34cd48e08b
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup ORAS
-        uses: oras-project/setup-oras@327822330491a66d53077fa85c91b0ba66029348
-
       - name: Download Saved Plan and Lock File
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PLAN_ARTIFACT }}
+          path: ${{ runner.temp }}\tfplan-download
+
+      - name: Restore Saved Plan and Lock File
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/tfplan-download"
-          mkdir -p "$TF_WORKING_DIR"
-
-          oras pull "$PLAN_REF" \
-            --output "$RUNNER_TEMP/tfplan-download"
-
-          test -s "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/tfplan"
-          test -s "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/.terraform.lock.hcl"
-
-          cp "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/tfplan" "$TF_WORKING_DIR/tfplan"
-          cp "$RUNNER_TEMP/tfplan-download/$TF_WORKING_DIR/.terraform.lock.hcl" "$TF_WORKING_DIR/.terraform.lock.hcl"
+          Copy-Item "$env:RUNNER_TEMP\tfplan-download\tfplan" "$env:TF_WORKING_DIR\tfplan" -Force
+          Copy-Item "$env:RUNNER_TEMP\tfplan-download\.terraform.lock.hcl" "$env:TF_WORKING_DIR\.terraform.lock.hcl" -Force
 
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
@@ -291,20 +235,26 @@ jobs:
 
       - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform init -input=false -lockfile=readonly
+        shell: pwsh
+        run: |
+          terraform init -input=false -lockfile=readonly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Apply Exact Saved Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform apply -input=false -auto-approve tfplan
+        shell: pwsh
+        run: |
+          terraform apply -input=false -auto-approve tfplan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Deployment Summary
         if: success()
+        shell: pwsh
         run: |
-          {
-            echo "## Terraform Deployment Successful"
-            echo ""
-            echo "- Environment: ${{ inputs.environment }}"
-            echo "- Azure Region: ${{ inputs.location }}"
-            echo "- GHCR Plan: $PLAN_REF"
-            echo "- Applied exact saved plan downloaded from GHCR."
-          } >> "$GITHUB_STEP_SUMMARY"
+          @"
+          ## Terraform Deployment Successful
+
+          - Environment: ${{ inputs.environment }}
+          - Azure Region: ${{ inputs.location }}
+          - Applied exact saved plan downloaded from the workflow artifact.
+          "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
