@@ -63,7 +63,7 @@ jobs:
       - name: Run TFLint
         if: ${{ inputs.scan_stage == 'tflint' }}
         working-directory: parent_module
-        shell: pwsh
+        shell: powershell
         run: |
           tflint --init
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -72,7 +72,7 @@ jobs:
 
       - name: Run Checkov
         if: ${{ inputs.scan_stage == 'checkov' }}
-        shell: pwsh
+        shell: powershell
         run: |
           $checkov = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\Scripts\checkov'
           if (-not (Test-Path $checkov)) {
@@ -83,7 +83,7 @@ jobs:
 
       - name: Verify Sonar Token
         if: ${{ inputs.scan_stage == 'sonarqube' }}
-        shell: pwsh
+        shell: powershell
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
@@ -125,13 +125,13 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Verify Azure Identity
-        shell: pwsh
+        shell: powershell
         run: |
           az account show --query "{name:name, subscription:id, tenant:tenantId}" --output table
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Terraform State Storage Access
-        shell: pwsh
+        shell: powershell
         run: |
           az storage container show --account-name sttfstateazurerm2026 --name tfstate --auth-mode login --only-show-errors --output table
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -143,20 +143,20 @@ jobs:
 
       - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         run: |
           terraform init -input=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Format Check
-        shell: pwsh
+        shell: powershell
         run: |
           terraform fmt -check -recursive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Validate
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         run: |
           terraform validate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -165,7 +165,7 @@ jobs:
       # file is safely made available to the runner.
       - name: Create Terraform Variables
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           TARGET_LOCATION: ${{ inputs.location }}
@@ -182,7 +182,7 @@ jobs:
 
       - name: Terraform Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         run: |
           terraform plan -input=false -lock-timeout=5m -out=tfplan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -216,7 +216,7 @@ jobs:
           path: ${{ runner.temp }}\tfplan-download
 
       - name: Restore Saved Plan and Lock File
-        shell: pwsh
+        shell: powershell
         run: |
           Copy-Item "$env:RUNNER_TEMP\tfplan-download\tfplan" "$env:TF_WORKING_DIR\tfplan" -Force
           Copy-Item "$env:RUNNER_TEMP\tfplan-download\.terraform.lock.hcl" "$env:TF_WORKING_DIR\.terraform.lock.hcl" -Force
@@ -235,21 +235,21 @@ jobs:
 
       - name: Terraform Init
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         run: |
           terraform init -input=false -lockfile=readonly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Apply Exact Saved Plan
         working-directory: ${{ env.TF_WORKING_DIR }}
-        shell: pwsh
+        shell: powershell
         run: |
           terraform apply -input=false -auto-approve tfplan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Deployment Summary
         if: success()
-        shell: pwsh
+        shell: powershell
         run: |
           @"
           ## Terraform Deployment Successful
