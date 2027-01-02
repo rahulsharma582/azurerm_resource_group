@@ -1,3 +1,4 @@
+
 name: Terraform Azure CI-CD
 
 run-name: Terraform ${{ inputs.action }} - ${{ inputs.environment }} - ${{ github.run_id }}
@@ -51,11 +52,18 @@ env:
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
 jobs:
+
+  # ==========================================
+  # STAGE 1: SECURITY SCAN
+  # ==========================================
+
   security-scan:
     name: Selective Security Scan
     runs-on: [self-hosted, Windows, X64]
+
     permissions:
       contents: read
+
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
@@ -67,6 +75,7 @@ jobs:
         run: |
           tflint --init
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           tflint
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -75,10 +84,13 @@ jobs:
         shell: powershell
         run: |
           $checkov = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\Scripts\checkov'
+
           if (-not (Test-Path $checkov)) {
             throw "Checkov executable was not found at $checkov. Install Checkov for the runner user."
           }
+
           python $checkov -d .\parent_module --framework terraform
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Sonar Token
@@ -90,6 +102,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) {
             throw "SONAR_TOKEN is empty or unavailable"
           }
+
           Write-Host "SONAR_TOKEN is available"
 
       - name: SonarQube Cloud Scan and Quality Gate
@@ -106,17 +119,54 @@ jobs:
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=300
 
+  # ==========================================
+  # STAGE 2: TERRAFORM PLAN
+  # ==========================================
+
   terraform-plan:
     name: Terraform Plan and Publish Artifact
     runs-on: [self-hosted, Windows, X64]
     needs: security-scan
+
     permissions:
       contents: read
       id-token: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
+      # Copy original local tfvars file
+      - name: Copy Terraform Variables File
+        shell: powershell
+        run: |
+          $source = "E:\devops\Complete Terraform\terraform\terraform 11.04.2026\azurerm_resource_group\parent_module\terraform.tfvars"
+          $destination = Join-Path $env:GITHUB_WORKSPACE "parent_module\terraform.tfvars"
+
+          if (-not (Test-Path $source)) {
+            throw "Source terraform.tfvars file not found: $source"
+          }
+
+          Copy-Item -Path $source -Destination $destination -Force
+
+          if (-not (Test-Path $destination)) {
+            throw "terraform.tfvars was not copied"
+          }
+
+          Write-Host "Terraform variables file copied successfully."
+
+      - name: Verify Terraform Variables File
+        shell: powershell
+        run: |
+          $tfvars = Join-Path $env:GITHUB_WORKSPACE "parent_module\terraform.tfvars"
+
+          if (-not (Test-Path $tfvars)) {
+            throw "terraform.tfvars not found in runner workspace"
+          }
+
+          Write-Host "Original Terraform variables file is available."
+
+      # Azure OIDC Login
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
         with:
@@ -128,12 +178,14 @@ jobs:
         shell: powershell
         run: |
           az account show --query "{name:name, subscription:id, tenant:tenantId}" --output table
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Terraform State Storage Access
         shell: powershell
         run: |
           az storage container show --account-name sttfstateazurerm2026 --name tfstate --auth-mode login --only-show-errors --output table
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup Terraform
@@ -146,12 +198,14 @@ jobs:
         shell: powershell
         run: |
           terraform init -input=false
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Format Check
         shell: powershell
         run: |
           terraform fmt -check -recursive
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Terraform Validate
@@ -159,33 +213,37 @@ jobs:
         shell: powershell
         run: |
           terraform validate
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Temporary: this still generates one RG until the ignored terraform.tfvars
-      # file is safely made available to the runner.
-      - name: Create Terraform Variables
-        working-directory: ${{ env.TF_WORKING_DIR }}
+      # Plan using the original 9-RG tfvars configuration
+      - name: Verify Terraform Plan Files
         shell: powershell
-        env:
-          TARGET_ENVIRONMENT: ${{ inputs.environment }}
-          TARGET_LOCATION: ${{ inputs.location }}
         run: |
-          $variables = @{
-            rg = @{
-              $env:TARGET_ENVIRONMENT = @{
-                name = "$($env:TARGET_ENVIRONMENT)-rg"
-                location = $env:TARGET_LOCATION
-              }
-            }
-          }
-          $variables | ConvertTo-Json -Depth 10 | Set-Content -Path terraform.auto.tfvars.json -Encoding utf8
+          Write-Host "Terraform working directory:"
+          Get-Location
 
-      - name: Terraform Plan
-        working-directory: ${{ env.TF_WORKING_DIR }}
+          Write-Host "Checking plan file:"
+          Test-Path "${{ env.TF_WORKING_DIR }}/tfplan"
+
+          Write-Host "Checking lock file:"
+          Test-Path "${{ env.TF_WORKING_DIR }}/.terraform.lock.hcl"
+
+          Get-ChildItem "${{ env.TF_WORKING_DIR }}"
+      
+      - name: Verify Terraform Plan Files
         shell: powershell
         run: |
-          terraform plan -input=false -lock-timeout=5m -out=tfplan
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+         Write-Host "Terraform working directory:"
+         Get-Location
+
+         Write-Host "Checking plan file:"
+         Test-Path "${{ env.TF_WORKING_DIR }}/tfplan"
+
+         Write-Host "Checking lock file:"
+         Test-Path "${{ env.TF_WORKING_DIR }}/.terraform.lock.hcl"
+
+         Get-ChildItem "${{ env.TF_WORKING_DIR }}"    
 
       - name: Upload Exact Saved Plan and Lock File
         uses: actions/upload-artifact@v4
@@ -197,14 +255,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # ==========================================
+  # STAGE 3: TERRAFORM APPLY
+  # ==========================================
+
   terraform-apply:
     name: Download Exact Plan and Apply
     runs-on: [self-hosted, Windows, X64]
     needs: terraform-plan
+
     if: ${{ inputs.action == 'apply' }}
+
     permissions:
       contents: read
       id-token: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
@@ -218,8 +283,11 @@ jobs:
       - name: Restore Saved Plan and Lock File
         shell: powershell
         run: |
-          Copy-Item "$env:RUNNER_TEMP\tfplan-download\tfplan" "$env:TF_WORKING_DIR\tfplan" -Force
-          Copy-Item "$env:RUNNER_TEMP\tfplan-download\.terraform.lock.hcl" "$env:TF_WORKING_DIR\.terraform.lock.hcl" -Force
+          $destination = Join-Path $env:GITHUB_WORKSPACE "parent_module"
+
+          Copy-Item "$env:RUNNER_TEMP\tfplan-download\tfplan" "$destination\tfplan" -Force
+
+          Copy-Item "$env:RUNNER_TEMP\tfplan-download\.terraform.lock.hcl" "$destination\.terraform.lock.hcl" -Force
 
       - name: Azure Login using OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
@@ -238,6 +306,7 @@ jobs:
         shell: powershell
         run: |
           terraform init -input=false -lockfile=readonly
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Apply Exact Saved Plan
@@ -245,6 +314,7 @@ jobs:
         shell: powershell
         run: |
           terraform apply -input=false -auto-approve tfplan
+
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Deployment Summary
@@ -256,5 +326,6 @@ jobs:
 
           - Environment: ${{ inputs.environment }}
           - Azure Region: ${{ inputs.location }}
-          - Applied exact saved plan downloaded from the workflow artifact.
+          - Terraform variables: original local terraform.tfvars
+          - Applied exact saved plan downloaded from workflow artifact.
           "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
