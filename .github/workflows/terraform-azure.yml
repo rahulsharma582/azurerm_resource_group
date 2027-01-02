@@ -218,7 +218,8 @@ jobs:
         working-directory: ${{ env.TF_WORKING_DIR }}
         shell: powershell
         run: |
-          terraform plan -input=false -lock-timeout=5m -var-file="terraform.tfvars" -out=tfplan
+          $plan = Join-Path $env:GITHUB_WORKSPACE "parent_module\tfplan"
+          terraform plan -input=false -lock-timeout=5m -var-file="terraform.tfvars" "-out=$plan"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Terraform Plan Files
@@ -227,12 +228,14 @@ jobs:
           $plan = Join-Path $env:GITHUB_WORKSPACE "parent_module\tfplan"
           $lock = Join-Path $env:GITHUB_WORKSPACE "parent_module\.terraform.lock.hcl"
 
-          if (-not (Test-Path $plan)) {
+          if (-not (Test-Path -LiteralPath $plan -PathType Leaf)) {
+            Write-Host "Expected plan path: $plan"
+            Get-ChildItem -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "parent_module") -Force | Format-Table Name, Length, FullName
             throw "Terraform plan file not found"
           }
 
-          if (-not (Test-Path $lock)) {
-            throw "Terraform lock file not found"
+          if (-not (Test-Path -LiteralPath $lock -PathType Leaf)) {
+            throw "Terraform lock file not found: $lock"
           }
 
           Write-Host "Terraform plan and lock file verified."
